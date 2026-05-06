@@ -9,21 +9,21 @@ test period. Run via run_workflow.sh, or directly:
 
 import os
 import argparse
-import numpy as np
 import pandas as pd
 import hf_hydrodata
 from forecast_functions import (
     get_training_test_data,
     fit_longterm_avg_model,
     fit_monthly_avg_model,
-    get_forcing_data,
-    build_lr_features,
-    fit_lr_model,
     compute_metrics,
     plot_validation,
     save_model,
     load_model,
 )
+
+# Linear regression model imports — added for HW7
+import numpy as np
+from forecast_functions import build_lr_features, fit_lr_model
 
 parser = argparse.ArgumentParser()
 parser.add_argument('--email',       required=True)
@@ -119,16 +119,11 @@ elif args.model == 'monthly_avg':
             train_forecast_cfs=train_fitted
         )
 
-# ── Linear Regression model ───────────────────────────────────────────────────
+# ── Linear Regression model — added for HW7 ──────────────────────────────────
 elif args.model == 'linear_regression':
-    print("\n--- Step 2: Download forcing data (CW3E precipitation) ---")
-    all_precip   = get_forcing_data(args.train_start, args.test_end)
-    train_precip = all_precip.loc[args.train_start:args.train_end]
-    test_precip  = all_precip.loc[args.test_start:args.test_end]
-
-    print("\n--- Step 3: Fit linear regression model ---")
+    print("\n--- Step 2: Fit linear regression model ---")
     if REFIT_MODEL or not os.path.exists('saved_model.pkl'):
-        lr_dict = fit_lr_model(train, train_precip, ar_order=args.ar_order)
+        lr_dict = fit_lr_model(train, ar_order=args.ar_order)
         save_model(lr_dict)
     else:
         lr_dict = load_model()
@@ -139,12 +134,12 @@ elif args.model == 'linear_regression':
             )
 
     if RUN_VALIDATION:
-        print("\n--- Step 4: Validate on test period ---")
+        print("\n--- Step 3: Validate on test period ---")
         ar_order = lr_dict['ar_order']
         model    = lr_dict['lr_model']
 
-        X_train, y_train, idx_train = build_lr_features(train, train_precip, ar_order)
-        X_test,  y_test,  idx_test  = build_lr_features(test,  test_precip,  ar_order)
+        X_train, y_train, idx_train = build_lr_features(train, ar_order)
+        X_test,  y_test,  idx_test  = build_lr_features(test,  ar_order)
 
         train_fitted    = pd.Series(np.exp(model.predict(X_train)) - 1, index=idx_train)
         forecast_series = pd.Series(np.exp(model.predict(X_test))  - 1, index=idx_test)

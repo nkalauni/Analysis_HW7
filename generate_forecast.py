@@ -13,12 +13,13 @@ import matplotlib.pyplot as plt
 import hf_hydrodata
 from forecast_functions import (
     get_recent_data,
-    get_recent_forcings,
     make_5day_forecast_longterm,
     make_5day_forecast_monthly,
-    make_5day_forecast_lr,
     load_model,
 )
+
+# Linear regression model imports — added for HW7
+from forecast_functions import make_5day_forecast_lr
 
 parser = argparse.ArgumentParser()
 parser.add_argument('--email',         required=True)
@@ -63,21 +64,17 @@ elif args.model == 'monthly_avg':
     forecast_df = make_5day_forecast_monthly(monthly_means, args.forecast_date)
     model_label = 'Monthly Average'
 
-# ── Linear Regression model ───────────────────────────────────────────────────
+# ── Linear Regression model — added for HW7 ──────────────────────────────────
 elif args.model == 'linear_regression':
-    print("\n--- Step 2: Download recent forcing data ---")
-    recent_precip = get_recent_forcings(args.forecast_date, args.ar_order)
-
-    print("\n--- Step 3: Load linear regression model ---")
+    print("\n--- Step 2: Load linear regression model ---")
     lr_dict = load_model()
     if not isinstance(lr_dict, dict) or 'lr_model' not in lr_dict:
         raise TypeError(
             "saved_model.pkl does not contain a linear_regression model. "
             "Re-run train_model.py with --refit True --model linear_regression first."
         )
-
-    print("\n--- Step 4: Generate 5-day linear regression forecast ---")
-    forecast_df = make_5day_forecast_lr(lr_dict, recent, recent_precip, args.forecast_date)
+    print("\n--- Step 3: Generate 5-day linear regression forecast ---")
+    forecast_df = make_5day_forecast_lr(lr_dict, recent, args.forecast_date)
     model_label = 'Linear Regression'
 
 print(f"\n  5-Day Streamflow Forecast — Verde River ({model_label})")

@@ -185,96 +185,53 @@ def load_model(path='saved_model.pkl'):
 
 # =============================================================================
 # Linear Regression model — added for HW7
-# Uses past ar_order days of streamflow + CW3E precipitation to predict next day
+# Uses the past ar_order days of streamflow to predict the next day.
+# All data comes from the same get_point_data call already used in the workflow.
 # =============================================================================
 
-_VERDE_BOUNDS = [33.5, -113.0, 35.0, -111.0]   # Verde watershed bounding box
-
-
-def get_forcing_data(date_start, date_end):
-    """Download daily CW3E precipitation averaged over the Verde watershed.
-
-    get_gridded_data treats date_end as exclusive, so 1 day is added internally.
-    Returns a pd.Series of spatially-averaged precipitation (mm/day) indexed by date.
-    """
-    date_end_excl = (pd.Timestamp(date_end) + pd.Timedelta(days=1)).strftime('%Y-%m-%d')
-    raw = hf_hydrodata.get_gridded_data(
-        dataset="CW3E",
-        variable="precipitation",
-        temporal_resolution="daily",
-        aggregation="sum",
-        date_start=date_start,
-        date_end=date_end_excl,
-        latlng_bounds=_VERDE_BOUNDS,
-    )
-    precip = np.array(raw).mean(axis=(1, 2))   # (days, y, x) → (days,)
-    dates  = pd.date_range(start=date_start, periods=len(precip), freq='D')
-    print(f"  Forcing data: {dates[0].date()} to {dates[-1].date()} ({len(precip):,} days)")
-    return pd.Series(precip, index=dates, name='precip_mm')
-
-
-def get_recent_forcings(forecast_date, ar_order):
-    """Download recent CW3E precipitation before forecast_date for LR model seeding."""
-    forecast_ts = pd.Timestamp(forecast_date)
-    n_days      = max(ar_order, 30)
-    date_start  = (forecast_ts - pd.Timedelta(days=n_days)).strftime('%Y-%m-%d')
-    date_end    = (forecast_ts - pd.Timedelta(days=1)).strftime('%Y-%m-%d')
-    return get_forcing_data(date_start, date_end)
-
-
-def build_lr_features(flow_df, precip_series, ar_order=10):
+def build_lr_features(flow_df, ar_order=10):
     """Build feature matrix X and target vector y for the linear regression model.
 
-    At each row t, features are lags 1..ar_order of log_flow and precipitation.
-    The target is log_flow at t (predicted from the previous ar_order days).
+    At each row t, features are lags 1..ar_order of log_flow.
+    The target is log_flow at t (i.e., predicted from the previous ar_order days).
     Returns (X, y, index) where index marks which rows survived dropna.
     """
     df = flow_df[['log_flow']].copy()
-    df['precip'] = precip_series.reindex(df.index)
 
     feature_cols = []
     for lag in range(1, ar_order + 1):
-        df[f'flow_lag{lag}']   = df['log_flow'].shift(lag)
-        df[f'precip_lag{lag}'] = df['precip'].shift(lag)
-        feature_cols += [f'flow_lag{lag}', f'precip_lag{lag}']
+        df[f'flow_lag{lag}'] = df['log_flow'].shift(lag)
+        feature_cols.append(f'flow_lag{lag}')
 
     df = df.dropna()
     return df[feature_cols].values, df['log_flow'].values, df.index
 
 
-def fit_lr_model(train_flow, train_precip, ar_order=10):
-    """Fit a LinearRegression on lagged streamflow + precipitation features."""
+def fit_lr_model(train_flow, ar_order=10):
+    """Fit a LinearRegression on lagged streamflow features."""
     from sklearn.linear_model import LinearRegression
-    X, y, _ = build_lr_features(train_flow, train_precip, ar_order)
+    X, y, _ = build_lr_features(train_flow, ar_order)
     model = LinearRegression().fit(X, y)
     print(f"  Fitted on {len(y):,} samples | {X.shape[1]} features | train R²={model.score(X, y):.4f}")
     return {'lr_model': model, 'ar_order': ar_order}
 
 
-def make_5day_forecast_lr(model_dict, recent_flow, recent_precip, forecast_date, n_days=5):
+def make_5day_forecast_lr(model_dict, recent_flow, forecast_date, n_days=5):
     """Recursive 5-day forecast using the LR model.
 
-    Features at each step are lags 1..ar_order of the rolling flow and precip buffers.
-    Future precipitation (beyond the last observed day) is approximated as the mean
-    of the last ar_order observed days.
+    Each predicted log-flow is fed back as input for the next day.
     """
     model    = model_dict['lr_model']
     ar_order = model_dict['ar_order']
 
-    flow_hist   = list(recent_flow['log_flow'].values[-ar_order:])
-    precip_hist = list(recent_precip.values[-ar_order:])
-    future_precip = float(np.mean(precip_hist))
+    flow_hist = list(recent_flow['log_flow'].values[-ar_order:])
 
     log_forecasts = []
     for _ in range(n_days):
-        features = []
-        for lag in range(1, ar_order + 1):
-            features.append(flow_hist[-lag])
-            features.append(precip_hist[-lag])
+        features = [flow_hist[-lag] for lag in range(1, ar_order + 1)]
         next_log = float(model.predict([features])[0])
         log_forecasts.append(next_log)
         flow_hist.append(next_log)
-        precip_hist.append(future_precip)
 
     dates = pd.date_range(start=forecast_date, periods=n_days, freq='D')
     cfs   = np.maximum(np.exp(np.array(log_forecasts)) - 1, 0.0)
